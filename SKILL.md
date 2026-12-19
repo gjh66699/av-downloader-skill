@@ -45,8 +45,15 @@ Windows 的 cmd / PowerShell / bash 都能直接跑 `sdl.cmd`（bash 里写 `cmd
 
 ## cookies（YouTube 报「Sign in to confirm you're not a bot」时才需要）
 
-- `--cookies-from-browser chrome`（或 `edge` / `firefox`）—— 用本机浏览器登录态
-- `--cookies <cookies.txt 路径>` —— Netscape 格式文件
+三种拿法，优先第一种：
+
+- **`sdl.cmd --cookies-login`** —— 弹出一个独立的浏览器窗口（临时 profile，不影响日常浏览器），
+  在里面登录 YouTube 一次；检测到 YouTube 登录态（LOGIN_INFO）后自动导出到
+  `<skill>/data/cookies.txt` 并退出。默认等 300 秒（`--timeout 秒` 可调），`--browser chrome|edge` 指定浏览器。
+  **全新电脑 / Chrome 136+（App-Bound 加密）上这是唯一稳的拿法。**
+- `--cookies <cookies.txt 路径>` —— 已导出的 Netscape 格式文件
+- `--cookies-from-browser chrome`（或 `edge`）—— 读本机浏览器登录态；
+  注意 Chrome 136+ 的 App-Bound 加密、以及浏览器开着时数据库被锁，可能失败（失败就用 `--cookies-login`）
 - 不传时自动找：`<skill>/data/cookies.txt`、`<skill>/cookies.txt`、`~/cookies.txt`（取最新的）
 
 ## 代理
@@ -61,7 +68,7 @@ Windows 的 cmd / PowerShell / bash 都能直接跑 `sdl.cmd`（bash 里写 `cmd
 
 | 报错关键词 | 处理 |
 |---|---|
-| `Sign in to confirm you're not a bot` | 加 `--cookies-from-browser chrome` 或 `--cookies cookies.txt` |
+| `Sign in to confirm you're not a bot` | 跑一次 `sdl.cmd --cookies-login` 登录；或 `--cookies <cookies.txt>` |
 | `Requested format is not available` | YouTube 临时风控/限流：稍等重试，或换代理节点 / 更新 cookies |
 | `not available in your country` | 地区限制：换代理节点（如美国） |
 | `connection / SSL / timed out` | 检查代理软件是否在运行（YouTube 必须走代理） |
@@ -69,7 +76,7 @@ Windows 的 cmd / PowerShell / bash 都能直接跑 `sdl.cmd`（bash 里写 `cmd
 ## 组成
 
 - `sdl.cmd` —— 入口（找不到 `bin/` 会先跑 `scripts/bootstrap.ps1` 自动安装）
-- `scripts/sdl.mjs` —— 编排：参数解析 / 代理探测 / cookies 查找 / 调 yt-dlp / 输出 JSON
+- `scripts/sdl.mjs` —— 编排：参数解析 / 代理探测 / cookies 查找与登录导出 / 调 yt-dlp / 输出 JSON
 - `scripts/bootstrap.ps1` —— 从 GitHub Release（tag `skill-bin-v1`）下载 `bin/` 运行组件
 - `bin/` —— 运行时（首次自动填充，也可手动拷入离线用）：`yt-dlp.exe` 2026.12.12、`ffmpeg.exe`、
   `node.exe`、`bgutil_server/`（PO Token）、`plugins/bgutil/yt_dlp_plugins/`

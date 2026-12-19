@@ -14,6 +14,7 @@ sdl.cmd <url>                          # MP3（默认）
 sdl.cmd <url> -f mp4 --clip 1:00-1:15  # MP4 片段
 sdl.cmd --info <url>                   # 只看信息
 sdl.cmd --status                       # 环境自检
+sdl.cmd --cookies-login                # 弹独立浏览器窗口登录一次，导出 YouTube cookies
 ```
 
 详见 [SKILL.md](SKILL.md)。
