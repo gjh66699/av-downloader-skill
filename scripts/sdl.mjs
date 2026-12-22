@@ -29,10 +29,15 @@ const EXE = IS_WIN ? '.exe' : '';
 const YTDLP = path.join(BIN, 'yt-dlp' + EXE);
 const FFMPEG = path.join(BIN, 'ffmpeg' + EXE);
 const NODE_EXE = path.join(BIN, 'node' + EXE);
+const KF = path.join(BIN, 'kf' + EXE);
 const BGUTIL_JS = path.join(BIN, 'bgutil_server', 'build', 'generate_once.js');
 const PLUGINS = path.join(BIN, 'plugins');
 const CACHE_DIR = path.join(SKILL_DIR, 'cache');
 const DATA_DIR = path.join(SKILL_DIR, 'data');
+// 会越用越大的状态（Chrome 登录 profile）不放在 skill 目录里，免得 skill 本身不断膨胀
+const STATE_DIR = process.env.SDL_STATE_DIR
+  ? path.resolve(process.env.SDL_STATE_DIR)
+  : path.join(process.env.LOCALAPPDATA || path.join(os.homedir(), '.local', 'share'), 'av-downloader');
 
 const PROBE_PORTS = [7897, 7890, 7892, 10809, 7891, 10808, 20171];
 const DOMESTIC_RE = /(bilibili\.com|b23\.tv|bili2233\.cn|music\.163\.com|163cn\.tv|douyin\.com|iesdouyin\.com|ixigua\.com|youku\.com|iqiyi\.com|y\.qq\.com|qq\.com|kugou\.com|kuwo\.cn|mgtv\.com|weibo\.(com|cn)|xiaohongshu\.com|xhslink\.com)/i;
@@ -63,6 +68,7 @@ const opts = {
   proxy: 'auto',
   info: false,
   status: false,
+  key: '',
   json: false,
   help: false,
   more: [],
@@ -76,13 +82,14 @@ function usage() {
   -f, --format <mp3|wav|mp4>     输出格式（默认 mp3）
   -q, --quality <128|192|320>    MP3 码率 kbps（默认 192）
       --clip <起-止>             裁剪片段，如 0:10-0:40 / 1:00-1:15 / 90-110
-  -o, --out <目录>               输出目录（默认 ~/Downloads/音视频下载）
+  -o, --out <目录>               输出目录（默认 E://music）
       --cookies <文件>           cookies.txt（Netscape 格式）
       --cookies-from-browser <browser[:profile]>  从浏览器读 cookies，如 chrome / edge
       --cookies-login            弹出独立浏览器窗口登录一次，自动导出 cookies.txt 到 data/
       --proxy <auto|direct|URL>  代理策略（默认 auto：自动探测）
       --info                     只看信息（标题/时长/可用清晰度），不下载
       --status                   环境自检（依赖/版本/cookies/代理）
+      --key <音频文件>           识别本地音频的调式（key），用 libKeyFinder
   -j, --json                     输出 JSON（给 agent 解析）
   -h, --help                     显示帮助`;
 }
@@ -110,6 +117,7 @@ function parseArgs(argv) {
       case '--proxy': opts.proxy = need(); break;
       case '--info': opts.info = true; break;
       case '--status': opts.status = true; break;
+      case '--key': opts.key = need(); break;
       default:
         if (a.startsWith('-')) { say(`未知选项: ${a}`); process.exit(2); }
         if (!opts.url) opts.url = a; else opts.more.push(a);
@@ -329,6 +337,41 @@ function ytLoggedIn(cookies) {
   return cookies.some((c) => c.name === 'LOGIN_INFO' && String(c.domain || '').includes('youtube.com'));
 }
 
+// Chrome profile 里纯缓存的部分：删了 Chrome 会自己重建，登录态只靠 Local State + Cookies
+const PROFILE_KEEP = new Set(['Local State', 'Default']);            // profile 根目录只留这两样
+const PROFILE_CACHE = [
+  'Cache', 'Code Cache', 'GPUCache', 'GrShaderCache', 'ShaderCache', 'GraphiteDawnCache',
+  'DawnGraphiteCache', 'DawnWebGPUCache', 'Service Worker', 'Web Applications', 'Shared Dictionary',
+  'blob_storage', 'CacheStorage', 'Session Storage', 'Sessions', 'Sessions_Encrypted',
+];
+async function trimProfile(profile) {
+  const rm = async (p) => {
+    for (let i = 0; i < 3; i++) {
+      try { fs.rmSync(p, { recursive: true, force: true }); return; } catch { await sleep(500); }
+    }
+  };
+  for (const name of fs.readdirSync(profile)) {
+    if (!PROFILE_KEEP.has(name)) await rm(path.join(profile, name));
+  }
+  for (const name of PROFILE_CACHE) await rm(path.join(profile, 'Default', name));
+}
+
+// 浏览器刚关的那几秒，缓存文件还占着删不掉；主进程不等它，另起一个后台进程 8 秒后再清，清完自己退出
+function trimProfileLater(profile) {
+  const code = `
+    const fs = require('fs'), path = require('path');
+    const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+    const rm = async (p) => { for (let i = 0; i < 5; i++) { try { fs.rmSync(p, { recursive: true, force: true }); return; } catch { await sleep(3000); } } };
+    (async () => {
+      await sleep(8000);
+      const dir = ${JSON.stringify(profile)};
+      for (const n of fs.readdirSync(dir)) { if (n !== 'Local State' && n !== 'Default') await rm(path.join(dir, n)); }
+      for (const n of ${JSON.stringify(PROFILE_CACHE)}) await rm(path.join(dir, 'Default', n));
+    })();`;
+  const child = spawn(process.execPath, ['-e', code], { detached: true, stdio: 'ignore', windowsHide: true });
+  child.unref();
+}
+
 async function doCookiesLogin() {
   const timeoutMs = Math.max(20, parseInt(opts.timeout || '300', 10) || 300) * 1000;
   const fail = (msg) => {
@@ -341,20 +384,50 @@ async function doCookiesLogin() {
   fs.mkdirSync(path.dirname(outFile), { recursive: true });
 
   const port = await freePort();
-  const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'sdl-cookie-'));
+  // 持久化 profile：下次直接复用这个已登录的会话，不用重新登录
+  const profile = path.join(STATE_DIR, 'chrome-profile');
+  fs.mkdirSync(profile, { recursive: true });
+  await trimProfile(profile);   // 开浏览器前先清掉上次没清干净的缓存（这时文件没被占用）
   say(`[browser] ${found.name}: ${found.exe}`);
   const proc = spawn(found.exe, [
     `--remote-debugging-port=${port}`,
     `--user-data-dir=${profile}`,
+    '--disk-cache-size=1048576',      // 1MB 磁盘缓存：这个 profile 只用来登录，不需要缓存视频
+    '--disable-component-update', '--disable-background-networking',   // 不让它每次开都下载几十 MB 组件
     '--no-first-run', '--no-default-browser-check', '--disable-extensions',
-    '--new-window', LOGIN_URL,
+    '--new-window', 'https://www.youtube.com/',
   ], { stdio: 'ignore' });
 
   let ws = null;
+  let cleaned = false;
+  const cleanup = async () => {
+    if (cleaned) return;
+    cleaned = true;
+    try { if (ws) ws.close(); } catch { /* ignore */ }
+    try {
+      if (IS_WIN) spawnSync('taskkill', ['/PID', String(proc.pid), '/T', '/F'], { windowsHide: true, timeout: 8000 });
+      else proc.kill();
+    } catch { /* ignore */ }
+    await sleep(500);
+    trimProfileLater(profile);   // profile 保留（下次复用登录态），缓存交给后台进程慢慢清
+  };
+  // 兜底：任何一步卡住都不能让进程挂着不退
+  const watchdog = setTimeout(async () => {
+    say('✗ 登录流程卡住，已强制结束');
+    await cleanup();
+    process.exit(1);
+  }, timeoutMs + 60000);
+  watchdog.unref?.();
+
+  const getJson = async (u) => {
+    const r = await fetch(u, { signal: AbortSignal.timeout(5000) });
+    return r.json();
+  };
+
   try {
     let up = false;
     for (let i = 0; i < 80 && !up; i++) {
-      try { up = (await fetch(`http://127.0.0.1:${port}/json/version`)).ok; } catch { /* retry */ }
+      try { up = (await fetch(`http://127.0.0.1:${port}/json/version`, { signal: AbortSignal.timeout(3000) })).ok; } catch { /* retry */ }
       if (!up) await sleep(250);
     }
     if (!up) throw new Error('浏览器调试端口启动超时');
@@ -367,7 +440,7 @@ async function doCookiesLogin() {
     while (Date.now() < deadline && !ws) {
       let targets = null;
       try {
-        targets = await (await fetch(`http://127.0.0.1:${port}/json/list`)).json();
+        targets = await getJson(`http://127.0.0.1:${port}/json/list`);
       } catch { /* browser may still be starting */ }
       if (Array.isArray(targets)) {
         const page = targets.find((t) => t.type === 'page' && /youtube\.com|google\.com/.test(t.url || '') && t.webSocketDebuggerUrl);
@@ -406,14 +479,29 @@ async function doCookiesLogin() {
         if (m.error) reject(new Error(m.error.message || 'CDP error'));
         else resolve(m.result || {});
       });
-      ws.send(JSON.stringify({ id, method, params: params || {} }));
+      try { ws.send(JSON.stringify({ id, method, params: params || {} })); } catch (e) { reject(e); }
     });
 
     let lastHint = 0;
+    let navSent = false;
+    let polls = 0;
+    const loopStart = Date.now();
     while (Date.now() < deadline) {
+      if (!navSent && Date.now() - loopStart > 3000) {
+        navSent = true;
+        try { await rpc('Page.navigate', { url: LOGIN_URL }); } catch {}
+      }
       let cookies = [];
       try { cookies = (await rpc('Network.getAllCookies')).cookies || []; } catch { /* retry */ }
+      polls++;
       if (ytLoggedIn(cookies)) {
+        if (polls > 2) {
+          // Chrome 把新写的 cookie 攒够 30 秒才落进 profile 的数据库；
+          // 检测到登录就立刻强杀，登录态会丢（下次又得重登），所以等它写完再关
+          say('[login] 正在保存登录态（约 35 秒，请不要关窗口）…');
+          await sleep(35000);
+          try { cookies = (await rpc('Network.getAllCookies')).cookies || cookies; } catch { /* 用上一次的 */ }
+        }
         fs.writeFileSync(outFile, toNetscape(cookies), 'utf8');
         const sites = new Set(cookies.map((c) => c.domain)).size;
         if (opts.json) outJson({ ok: true, file: outFile, cookies: cookies.length, sites });
@@ -430,13 +518,9 @@ async function doCookiesLogin() {
   } catch (e) {
     fail(e.message || String(e));
   } finally {
-    try { if (ws) ws.close(); } catch { /* ignore */ }
-    try {
-      if (IS_WIN) spawnSync('taskkill', ['/PID', String(proc.pid), '/T', '/F'], { windowsHide: true, timeout: 8000 });
-      else proc.kill();
-    } catch { /* ignore */ }
-    await sleep(300);
-    try { fs.rmSync(profile, { recursive: true, force: true }); } catch { /* ignore */ }
+    clearTimeout(watchdog);
+    await cleanup();
+    process.exit(process.exitCode ?? 0);   // 不等残留的浏览器句柄，直接退出
   }
 }
 
@@ -493,7 +577,7 @@ function friendlyError(msg, hadProxy) {
   const m = msg.toLowerCase();
   const hints = [];
   if (m.includes('sign in to confirm') || m.includes('not a bot')) {
-    hints.push('YouTube 需要登录态：用 --cookies-from-browser chrome（或 edge）或 --cookies <cookies.txt>');
+    hints.push('YouTube 需要登录态：先跑一次 --cookies-login（弹独立窗口登录一次，之后自动复用登录态）');
   }
   if (m.includes('requested format is not available')) {
     hints.push('常见于 YouTube 临时风控/限流，稍后再试；或检查代理节点与 cookies');
@@ -575,7 +659,20 @@ function decodeOut(buf) {
   try {
     return new TextDecoder('utf-8', { fatal: true }).decode(buf);
   } catch {
-    try { return new TextDecoder('gbk').decode(buf); } catch { return buf.toString('utf8'); }
+    // 整段严格 UTF-8 解不开，多半是个别行混了 GBK（比如系统 socket 报错里的中文）。
+    // 整段回退 GBK 会把其余 UTF-8 的行也弄成乱码，所以改成逐行解。
+    const utf8 = new TextDecoder('utf-8', { fatal: true });
+    const gbk = new TextDecoder('gbk');
+    const line = (b) => {
+      try { return utf8.decode(b); } catch { try { return gbk.decode(b); } catch { return b.toString('utf8'); } }
+    };
+    const out = [];
+    let start = 0;
+    for (let i = 0; i < buf.length; i++) {
+      if (buf[i] === 0x0A) { out.push(line(buf.subarray(start, i))); start = i + 1; }
+    }
+    if (start < buf.length) out.push(line(buf.subarray(start)));
+    return out.join('\n');
   }
 }
 
@@ -611,11 +708,12 @@ function doStatus() {
       yt_dlp: exists(YTDLP) ? v(YTDLP, ['--version']) : null,
       node: exists(NODE_EXE) ? v(NODE_EXE, ['--version']) : null,
       ffmpeg: exists(FFMPEG) ? v(FFMPEG, ['-version']) : null,
+      keyfinder: exists(KF),
       bgutil: exists(BGUTIL_JS),
     },
     cookies: cookies ? { path: cookies, mtime: fs.statSync(cookies).mtime.toISOString() } : null,
     proxy: { system: sysProxy || null },
-    out_dir: opts.out || path.join(os.homedir(), 'Downloads', '音视频下载'),
+    out_dir: opts.out || 'E:/music',
   };
   if (opts.json) { outJson(st); return; }
   const yn = (x) => (x ? '✓' : '✗');
@@ -623,6 +721,7 @@ function doStatus() {
   console.log(`${yn(st.bin.yt_dlp)} yt-dlp: ${st.bin.yt_dlp || '缺失'}`);
   console.log(`${yn(st.bin.ffmpeg)} ffmpeg: ${st.bin.ffmpeg || '缺失'}`);
   console.log(`${yn(st.bin.node)} node:   ${st.bin.node || '缺失'}`);
+  console.log(`${yn(st.bin.keyfinder)} kf:     ${st.bin.keyfinder ? '就位（调式识别）' : '缺失'}`);
   console.log(`${yn(st.bin.bgutil)} bgutil: ${st.bin.bgutil ? '就位' : '缺失'}`);
   if (st.bin.missing.length) console.log(`  缺失项: ${st.bin.missing.join(', ')}`);
   console.log(`cookies: ${cookies || '无（YouTube 可能需要）'}`);
@@ -696,7 +795,7 @@ async function doDownload() {
     process.exit(2);
   }
 
-  const outDir = opts.out ? path.resolve(opts.out) : path.join(os.homedir(), 'Downloads', '音视频下载');
+  const outDir = opts.out ? path.resolve(opts.out) : 'E:/music';
   fs.mkdirSync(outDir, { recursive: true });
 
   const cookiesFile = opts.cookiesFromBrowser ? '' : findCookies();
@@ -739,6 +838,59 @@ async function doDownload() {
   process.exit(1);
 }
 
+// ────────────────────────────── 调式识别（libKeyFinder） ──────────────────────────────
+
+const SHARP_OF = { Ab: 'G#', Bb: 'A#', Db: 'C#', Eb: 'D#', Gb: 'F#' };
+
+function sharpName(short) {
+  const m = /^([A-G]b?)(m?)$/.exec(String(short || ''));
+  if (!m) return short;
+  const t = SHARP_OF[m[1]];
+  return t ? t + m[2] : short;
+}
+
+function doKey() {
+  const file = path.resolve(opts.key);
+  const fail = (msg, code = 1) => {
+    if (opts.json) outJson({ ok: false, error: msg });
+    else console.error('✗ ' + msg);
+    process.exit(code);
+  };
+  if (!exists(file)) fail(`找不到文件: ${file}`, 2);
+  if (!exists(KF)) fail('缺少 bin/kf.exe（libKeyFinder 命令行），重新运行一次让 bootstrap 补齐', 1);
+
+  const t0 = Date.now();
+  const ff = spawn(FFMPEG, ['-v', 'error', '-nostdin', '-i', file, '-ac', '1', '-ar', '44100', '-f', 's16le', '-'],
+    { windowsHide: true });
+  const kf = spawn(KF, ['--json'], { windowsHide: true });
+
+  let kfOut = '', kfErr = '', ffErr = '';
+  kf.stdout.on('data', (d) => { kfOut += d; });
+  kf.stderr.on('data', (d) => { kfErr += d; });
+  ff.stderr.on('data', (d) => { ffErr += d; });
+  ff.on('error', (e) => { ffErr += e.message; });
+  ff.stdout.pipe(kf.stdin);
+  kf.stdin.on('error', () => { });   // ffmpeg 提前结束时的 EPIPE，忽略
+  ff.stdout.on('error', () => { });
+
+  kf.on('close', (code) => {
+    let res = null;
+    try { res = JSON.parse(kfOut.trim()); } catch { res = null; }
+    if (code !== 0 || !res || !res.ok) {
+      const msg = (kfErr || ffErr || '调式识别失败').trim().split(/\r?\n/).pop();
+      return fail(msg);
+    }
+    res.file = file;
+    res.key_sharp = sharpName(res.key_short);
+    res.elapsed_sec = Math.round((Date.now() - t0) / 100) / 10;
+    if (opts.json) { outJson(res); return; }
+    console.log(`调式: ${res.key_sharp}（${res.key}）  得分 ${Number(res.score).toFixed(3)}`);
+    const rest = (res.candidates || []).slice(1, 4)
+      .map((c) => `${sharpName(c.key_short)} ${Number(c.score).toFixed(3)}`).join(' · ');
+    if (rest) console.log(`其他候选: ${rest}`);
+  });
+}
+
 // ────────────────────────────── main ──────────────────────────────
 
 async function main() {
@@ -747,6 +899,7 @@ async function main() {
   if (opts.cookiesLogin) { await doCookiesLogin(); return; }
   if (!ensureBin()) process.exit(1);
   if (opts.status) { doStatus(); return; }
+  if (opts.key) { doKey(); return; }
   if (opts.info) { await doInfo(); return; }
   if (!opts.url) { console.log(usage()); process.exit(2); }
   await doDownload();

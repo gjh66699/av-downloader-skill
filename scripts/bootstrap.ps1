@@ -1,4 +1,4 @@
-# bootstrap.ps1 - download the runtime bundle (yt-dlp.exe / ffmpeg.exe / node.exe / bgutil)
+# bootstrap.ps1 - download the runtime bundle (yt-dlp.exe / ffmpeg.exe / node.exe / bgutil / kf.exe + fftw3.dll)
 # into <skill>\bin. Safe to re-run: it skips when the bundle is already present.
 param([switch]$Force)
 
@@ -14,7 +14,7 @@ $url = $env:SDL_BIN_URL
 if (-not $url) {
   $url = 'https://github.com/gjh66699/av-downloader-skill/releases/download/skill-bin-v1/sdl-bin-win-x64.zip'
 }
-$sha256 = 'da50c8bc16e06e417c431667782d24ac81fd0e5da524bd3755d15e9daff268fd'
+$sha256 = 'df5f056b7372eb89a8ec76031d53f714d0636d4a174b796f665aa71684d8fe2d'
 
 function Test-Bundle([string]$dir) {
   $need = @(
@@ -22,7 +22,9 @@ function Test-Bundle([string]$dir) {
     (Join-Path $dir 'ffmpeg.exe'),
     (Join-Path $dir 'node.exe'),
     (Join-Path $dir 'bgutil_server\build\generate_once.js'),
-    (Join-Path $dir 'plugins\bgutil\yt_dlp_plugins')
+    (Join-Path $dir 'plugins\bgutil\yt_dlp_plugins'),
+    (Join-Path $dir 'kf.exe'),
+    (Join-Path $dir 'fftw3.dll')
   )
   foreach ($p in $need) { if (-not (Test-Path $p)) { return $false } }
   return $true
@@ -37,7 +39,7 @@ $tmp = Join-Path $env:TEMP ("sdl-bin-" + [guid]::NewGuid().ToString('N').Substri
 New-Item -ItemType Directory -Path $tmp -Force | Out-Null
 $zip = Join-Path $tmp 'bundle.zip'
 
-Write-Output "downloading runtime bundle (~80 MB, one time only)..."
+Write-Output "downloading runtime bundle (~77 MB, one time only)..."
 $ok = $false
 for ($i = 1; $i -le 3; $i++) {
   try {
