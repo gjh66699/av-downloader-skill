@@ -1,9 +1,11 @@
 ---
 name: av-downloader
 description: >
-  音视频下载（独立 CLI，开箱即用）：从 YouTube、B站、网易云音乐、抖音等 1000+ 站点下载
-  音频 / 视频（MP3 / WAV / MP4），支持按分秒裁剪片段。不依赖网页服务，不依赖系统 Python/Node。
-  Use when 用户要下载某个视频/音乐链接、要截取某段视频片段、要视频 mp4 或音频 mp3/wav。
+  音视频下载 + 调式识别（独立 CLI，开箱即用）：从 YouTube、B站、网易云音乐、抖音等 1000+ 站点下载
+  音频 / 视频（MP3 / WAV / MP4），支持按分秒裁剪片段；也能识别本地音频的调式（key，libKeyFinder）。
+  不依赖网页服务，不依赖系统 Python/Node。
+  Use when 用户要下载某个视频/音乐链接、要截取某段视频片段、要视频 mp4 或音频 mp3/wav、
+  要识别某首歌/某段音频是什么调（key / 调式）。
   不处理：整个站点批量爬取、需要登录他人账号的操作。
 metadata:
   version: "1.0.0"
@@ -14,7 +16,7 @@ metadata:
 独立的一个 skill：入口只有本目录的 **`sdl.cmd`**（内部调 `scripts/sdl.mjs` + 自带的 yt-dlp / ffmpeg / node）。
 不依赖任何别的程序或服务，也不要求系统里装过 Python / Node。
 
-**第一次运行会自动把运行组件下到 `bin/`**（约 80MB，一次性，之后完全本地）。`--status` 看是否就绪。
+**第一次运行会自动把运行组件下到 `bin/`**（约 77MB 压缩包，解压后约 105MB，一次性，之后完全本地）。`--status` 看是否就绪。
 
 ## 常用命令
 
@@ -24,14 +26,15 @@ sdl.cmd <url> -f mp4                   # 下载视频 MP4（h264+aac，最高画
 sdl.cmd <url> -f wav                   # WAV
 sdl.cmd <url> -f mp4 --clip 1:00-1:15  # 裁剪片段（分:秒-分:秒；也支持纯秒数 60-75）
 sdl.cmd <url> -q 320                   # MP3 码率 128/192/320
-sdl.cmd <url> -o D:/some/dir           # 输出目录（默认 E://music）
+sdl.cmd <url> -o D:/some/dir           # 输出目录（默认 E:/music）
 sdl.cmd --info <url>                   # 只看标题/时长/可用清晰度，不下载
 sdl.cmd --status                       # 环境自检（组件 / cookies / 代理）
 sdl.cmd <url> --json                   # 给程序解析：单行 JSON 结果
 sdl.cmd --key "E:/music/某首歌.mp3"    # 识别本地音频的调式（key）
 ```
 
-Windows 的 cmd / PowerShell / bash 都能直接跑 `sdl.cmd`（bash 里写 `cmd //c "<skill目录>/sdl.cmd" ...`）。
+Windows 的 cmd / PowerShell 直接跑 `sdl.cmd ...`；Git Bash 里写 `cmd //c sdl.cmd <参数...>`
+（参数直接跟在后面，**不要**把整条命令再包一层引号，否则带空格的路径会被拆错）。
 `<skill目录>` = 本 SKILL.md 所在目录。
 
 **`--json` 结果**：

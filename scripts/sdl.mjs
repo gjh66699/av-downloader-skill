@@ -82,10 +82,11 @@ function usage() {
   -f, --format <mp3|wav|mp4>     输出格式（默认 mp3）
   -q, --quality <128|192|320>    MP3 码率 kbps（默认 192）
       --clip <起-止>             裁剪片段，如 0:10-0:40 / 1:00-1:15 / 90-110
-  -o, --out <目录>               输出目录（默认 E://music）
+  -o, --out <目录>               输出目录（默认 E:/music）
       --cookies <文件>           cookies.txt（Netscape 格式）
       --cookies-from-browser <browser[:profile]>  从浏览器读 cookies，如 chrome / edge
       --cookies-login            弹出独立浏览器窗口登录一次，自动导出 cookies.txt 到 data/
+                                 可配 --browser <chrome|edge> 和 --timeout <秒>（默认 300）
       --proxy <auto|direct|URL>  代理策略（默认 auto：自动探测）
       --info                     只看信息（标题/时长/可用清晰度），不下载
       --status                   环境自检（依赖/版本/cookies/代理）
@@ -162,7 +163,8 @@ function parseClip(s) {
 // ────────────────────────────── 运行依赖 ──────────────────────────────
 
 function binProblems() {
-  const need = [YTDLP, FFMPEG, NODE_EXE, BGUTIL_JS, path.join(PLUGINS, 'bgutil', 'yt_dlp_plugins')];
+  const need = [YTDLP, FFMPEG, NODE_EXE, BGUTIL_JS, path.join(PLUGINS, 'bgutil', 'yt_dlp_plugins'),
+    KF, path.join(BIN, 'fftw3.dll')];
   return need.filter(p => !exists(p));
 }
 
@@ -586,7 +588,9 @@ function friendlyError(msg, hadProxy) {
     hints.push('地区限制：换个代理节点再试');
   }
   if (m.includes('unsupported url')) hints.push('这个链接不支持');
-  if (/(connection|ssl|eof|timed out|timeout|unable to download)/i.test(m) && !hadProxy) {
+  const http4xx = /http error 4\d\d/.test(m);
+  if (http4xx) hints.push('链接无效或内容已删除（4xx），检查一下地址');
+  if (/(connection|ssl|eof|timed out|timeout|unable to download)/i.test(m) && !hadProxy && !http4xx) {
     hints.push('网络/代理问题：确认代理软件在运行；国内访问 YouTube 必须有代理');
   }
   return hints.length ? `${msg}  ｜ 提示: ${hints.join('；')}` : msg;
@@ -857,6 +861,7 @@ function doKey() {
     process.exit(code);
   };
   if (!exists(file)) fail(`找不到文件: ${file}`, 2);
+  if (!fs.statSync(file).isFile()) fail(`不是文件: ${file}`, 2);
   if (!exists(KF)) fail('缺少 bin/kf.exe（libKeyFinder 命令行），重新运行一次让 bootstrap 补齐', 1);
 
   const t0 = Date.now();
@@ -869,6 +874,7 @@ function doKey() {
   kf.stderr.on('data', (d) => { kfErr += d; });
   ff.stderr.on('data', (d) => { ffErr += d; });
   ff.on('error', (e) => { ffErr += e.message; });
+  kf.on('error', (e) => fail('无法启动 kf.exe: ' + e.message));
   ff.stdout.pipe(kf.stdin);
   kf.stdin.on('error', () => { });   // ffmpeg 提前结束时的 EPIPE，忽略
   ff.stdout.on('error', () => { });
@@ -877,7 +883,10 @@ function doKey() {
     let res = null;
     try { res = JSON.parse(kfOut.trim()); } catch { res = null; }
     if (code !== 0 || !res || !res.ok) {
-      const msg = (kfErr || ffErr || '调式识别失败').trim().split(/\r?\n/).pop();
+      const raw = (ffErr || kfErr || '调式识别失败').trim().split(/\r?\n/).filter(Boolean).pop() || '调式识别失败';
+      const msg = /no audio|invalid data/i.test(raw)
+        ? `解码不出音频（不是音频文件，或格式不支持）: ${path.basename(file)}`
+        : raw;
       return fail(msg);
     }
     res.file = file;
