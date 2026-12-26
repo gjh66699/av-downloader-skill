@@ -1,7 +1,8 @@
 # av-downloader skill
 
-独立运行的音视频下载 + 调式识别 skill：从 YouTube / B站 / 网易云音乐 / 抖音等 1000+ 站点下载音频或视频
-（MP3 / WAV / MP4），支持按分秒裁剪片段，也能识别本地音频的调式（key）。不依赖网页服务、不依赖系统 Python/Node。
+独立运行的音视频下载 + 调式/BPM 识别 skill：从 YouTube / B站 / 网易云音乐 / 抖音等 1000+ 站点下载音频或视频
+（MP3 / WAV / MP4），支持按分秒裁剪片段，也能识别本地音频的调式（key）和速度（BPM）。不依赖网页服务、不依赖系统 Python/Node。
+（注：网易云 VIP 曲与抖音风控链接的限制见 SKILL.md「各平台实测边界」。）
 
 ## 安装
 
@@ -14,7 +15,8 @@ sdl.cmd <url>                          # MP3（默认）
 sdl.cmd <url> -f mp4 --clip 1:00-1:15  # MP4 片段
 sdl.cmd --info <url>                   # 只看信息
 sdl.cmd --status                       # 环境自检
-sdl.cmd --key "E:/music/xxx.mp3"       # 识别调式（libKeyFinder）
+sdl.cmd --key "E:/music/xxx.mp3"       # 识别调式 + BPM（libKeyFinder + BTrack）
+sdl.cmd --bpm "E:/music/xxx.mp3"       # 重点看 BPM
 sdl.cmd --cookies-login                # 弹独立浏览器窗口登录一次，导出 YouTube cookies
 ```
 
@@ -29,4 +31,4 @@ sdl.cmd --cookies-login                # 弹独立浏览器窗口登录一次，
   `%LOCALAPPDATA%\av-downloader\chrome-profile`（`SDL_STATE_DIR` 可改），不占 skill 目录
 
 运行组件：yt-dlp 2026.12.12（独立 exe）+ ffmpeg 7.1 essentials + node v22.22.2 + bgutil 2.0.2（PO Token，已裁剪到脚本模式）
-+ kf.exe（libKeyFinder 2.2.2，GPLv3）+ fftw3.dll（FFTW 3.3.10，GPLv2+）+ EJS 挑战缓存。
++ kf.exe（libKeyFinder 2.2.2 + BTrack 1.0.7，均 GPLv3，封装源码在 `src/`）+ fftw3.dll（FFTW 3.3.10，GPLv2+）+ EJS 挑战缓存。

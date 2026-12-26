@@ -69,6 +69,7 @@ const opts = {
   info: false,
   status: false,
   key: '',
+  bpm: '',
   json: false,
   help: false,
   more: [],
@@ -90,7 +91,8 @@ function usage() {
       --proxy <auto|direct|URL>  代理策略（默认 auto：自动探测）
       --info                     只看信息（标题/时长/可用清晰度），不下载
       --status                   环境自检（依赖/版本/cookies/代理）
-      --key <音频文件>           识别本地音频的调式（key），用 libKeyFinder
+      --key <音频文件>           识别本地音频的调式 + BPM（libKeyFinder + BTrack）
+      --bpm <音频文件>           只重点看 BPM（也会一并输出调式）
   -j, --json                     输出 JSON（给 agent 解析）
   -h, --help                     显示帮助`;
 }
@@ -119,6 +121,7 @@ function parseArgs(argv) {
       case '--info': opts.info = true; break;
       case '--status': opts.status = true; break;
       case '--key': opts.key = need(); break;
+      case '--bpm': opts.bpm = need(); break;
       default:
         if (a.startsWith('-')) { say(`未知选项: ${a}`); process.exit(2); }
         if (!opts.url) opts.url = a; else opts.more.push(a);
@@ -584,7 +587,9 @@ function friendlyError(msg, hadProxy) {
   if (m.includes('requested format is not available')) {
     hints.push('常见于 YouTube 临时风控/限流，稍后再试；或检查代理节点与 cookies');
   }
-  if (m.includes('not available in your country') || m.includes('geo')) {
+  if (m.includes('no media links found')) {
+    hints.push('该曲拿不到播放链接：常见于 VIP 付费单曲或版权受限，公开非 VIP 曲可以直接下');
+  } else if (m.includes('not available in your country')) {
     hints.push('地区限制：换个代理节点再试');
   }
   if (m.includes('unsupported url')) hints.push('这个链接不支持');
@@ -842,7 +847,7 @@ async function doDownload() {
   process.exit(1);
 }
 
-// ────────────────────────────── 调式识别（libKeyFinder） ──────────────────────────────
+// ────────────────────────────── 调式与 BPM 识别（libKeyFinder + BTrack） ──────────────────────────────
 
 const SHARP_OF = { Ab: 'G#', Bb: 'A#', Db: 'C#', Eb: 'D#', Gb: 'F#' };
 
@@ -854,7 +859,9 @@ function sharpName(short) {
 }
 
 function doKey() {
-  const file = path.resolve(opts.key);
+  const target = opts.key || opts.bpm;
+  const wantBpmFirst = !opts.key && !!opts.bpm;
+  const file = path.resolve(target);
   const fail = (msg, code = 1) => {
     if (opts.json) outJson({ ok: false, error: msg });
     else console.error('✗ ' + msg);
@@ -862,7 +869,7 @@ function doKey() {
   };
   if (!exists(file)) fail(`找不到文件: ${file}`, 2);
   if (!fs.statSync(file).isFile()) fail(`不是文件: ${file}`, 2);
-  if (!exists(KF)) fail('缺少 bin/kf.exe（libKeyFinder 命令行），重新运行一次让 bootstrap 补齐', 1);
+  if (!exists(KF)) fail('缺少 bin/kf.exe（libKeyFinder / BTrack 命令行），重新运行一次让 bootstrap 补齐', 1);
 
   const t0 = Date.now();
   const ff = spawn(FFMPEG, ['-v', 'error', '-nostdin', '-i', file, '-ac', '1', '-ar', '44100', '-f', 's16le', '-'],
@@ -883,7 +890,7 @@ function doKey() {
     let res = null;
     try { res = JSON.parse(kfOut.trim()); } catch { res = null; }
     if (code !== 0 || !res || !res.ok) {
-      const raw = (ffErr || kfErr || '调式识别失败').trim().split(/\r?\n/).filter(Boolean).pop() || '调式识别失败';
+      const raw = (ffErr || kfErr || '识别失败').trim().split(/\r?\n/).filter(Boolean).pop() || '识别失败';
       const msg = /no audio|invalid data/i.test(raw)
         ? `解码不出音频（不是音频文件，或格式不支持）: ${path.basename(file)}`
         : raw;
@@ -891,12 +898,27 @@ function doKey() {
     }
     res.file = file;
     res.key_sharp = sharpName(res.key_short);
+    if (!(res.bpm > 0)) res.bpm = null;
     res.elapsed_sec = Math.round((Date.now() - t0) / 100) / 10;
     if (opts.json) { outJson(res); return; }
-    console.log(`调式: ${res.key_sharp}（${res.key}）  得分 ${Number(res.score).toFixed(3)}`);
+    const keyLine = res.key_short === '-'
+      ? '调式: 无法判断（接近静音或无明显调性）'
+      : `调式: ${res.key_sharp}（${res.key}）  得分 ${Number(res.score).toFixed(3)}`;
+    const alts = (res.bpm_alternatives || []).map((a) => a.bpm).filter(Boolean);
+    const bpmLine = res.bpm
+      ? `BPM: ${Number(res.bpm).toFixed(Number.isInteger(res.bpm) ? 0 : 1)}  节拍稳定度 ${Number(res.bpm_confidence ?? 0).toFixed(2)}` +
+        (alts.length ? `（半速/倍速备选: ${alts.join(' / ')}）` : '')
+      : 'BPM: 无法判断（片段太短或节奏不明显，建议 30 秒以上）';
     const rest = (res.candidates || []).slice(1, 4)
       .map((c) => `${sharpName(c.key_short)} ${Number(c.score).toFixed(3)}`).join(' · ');
-    if (rest) console.log(`其他候选: ${rest}`);
+    if (wantBpmFirst) {
+      console.log(bpmLine);
+      console.log(keyLine);
+    } else {
+      console.log(keyLine);
+      console.log(bpmLine);
+    }
+    if (rest) console.log(`其他调式候选: ${rest}`);
   });
 }
 
@@ -908,7 +930,7 @@ async function main() {
   if (opts.cookiesLogin) { await doCookiesLogin(); return; }
   if (!ensureBin()) process.exit(1);
   if (opts.status) { doStatus(); return; }
-  if (opts.key) { doKey(); return; }
+  if (opts.key || opts.bpm) { doKey(); return; }
   if (opts.info) { await doInfo(); return; }
   if (!opts.url) { console.log(usage()); process.exit(2); }
   await doDownload();

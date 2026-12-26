@@ -14,7 +14,7 @@ $url = $env:SDL_BIN_URL
 if (-not $url) {
   $url = 'https://github.com/gjh66699/av-downloader-skill/releases/download/skill-bin-v1/sdl-bin-win-x64.zip'
 }
-$sha256 = 'df5f056b7372eb89a8ec76031d53f714d0636d4a174b796f665aa71684d8fe2d'
+$sha256 = '6093bd4d2c3df48b3d1dce0ccd194002ee439de4078f21040869862267cb214d'
 
 function Test-Bundle([string]$dir) {
   $need = @(
